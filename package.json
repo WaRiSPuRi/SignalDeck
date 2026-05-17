@@ -1,0 +1,9 @@
+{
+  "name": "signaldeck",
+  "version": "0.2.0",
+  "description": "Trade signal terminal — multi-timeframe technicals + news sentiment",
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  }
+}

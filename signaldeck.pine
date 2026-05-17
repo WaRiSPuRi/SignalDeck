@@ -1,0 +1,116 @@
+// @version=5
+// SignalDeck Composite — companion indicator for SignalDeck web app
+// Combines RSI + MACD + EMA trend alignment + volume confirmation into a single 0-100 score
+// Background color and arrow plots reflect aggregate technical conviction
+//
+// USE: Paste into TradingView -> Pine Editor -> Save & Add to Chart
+// Pair with the SignalDeck web app for the news/sentiment layer
+
+indicator("SignalDeck Composite", overlay=true, max_labels_count=50)
+
+// ============== INPUTS ==============
+grp_main    = "Main Settings"
+rsi_len     = input.int(14, "RSI Length", group=grp_main)
+rsi_ob      = input.int(70, "RSI Overbought", group=grp_main)
+rsi_os      = input.int(30, "RSI Oversold", group=grp_main)
+
+grp_macd    = "MACD"
+macd_fast   = input.int(12, "MACD Fast",   group=grp_macd)
+macd_slow   = input.int(26, "MACD Slow",   group=grp_macd)
+macd_sig    = input.int(9,  "MACD Signal", group=grp_macd)
+
+grp_ema     = "EMAs"
+ema_short_len = input.int(20,  "EMA Short",  group=grp_ema)
+ema_mid_len   = input.int(50,  "EMA Mid",    group=grp_ema)
+ema_long_len  = input.int(200, "EMA Long",   group=grp_ema)
+
+grp_vol     = "Volume"
+vol_len     = input.int(20,   "Volume MA Length", group=grp_vol)
+vol_thresh  = input.float(1.5,"Volume Surge Multiplier", group=grp_vol)
+
+grp_disp    = "Display"
+show_bg     = input.bool(true, "Color background",  group=grp_disp)
+show_arrows = input.bool(true, "Show strong-signal arrows", group=grp_disp)
+show_emas   = input.bool(true, "Plot EMAs",          group=grp_disp)
+show_label  = input.bool(true, "Show live score label", group=grp_disp)
+strong_thr  = input.int(6,   "Strong signal threshold", group=grp_disp, minval=3, maxval=10)
+
+// ============== CALCULATIONS ==============
+rsi_val = ta.rsi(close, rsi_len)
+[macd_line, signal_line, hist] = ta.macd(close, macd_fast, macd_slow, macd_sig)
+
+ema_s = ta.ema(close, ema_short_len)
+ema_m = ta.ema(close, ema_mid_len)
+ema_l = ta.ema(close, ema_long_len)
+
+vol_ma = ta.sma(volume, vol_len)
+vol_ratio = volume / vol_ma
+vol_surge = vol_ratio > vol_thresh
+
+// ============== SCORING (-10 to +10) ==============
+score = 0
+
+// RSI contribution
+score := score + (rsi_val < rsi_os ? 2 : rsi_val < 45 ? 1 : rsi_val > rsi_ob ? -2 : rsi_val > 55 ? -1 : 0)
+
+// MACD contribution
+score := score + (hist > 0 ? 1 : -1)
+macd_cross_up   = ta.crossover(macd_line, signal_line)
+macd_cross_down = ta.crossunder(macd_line, signal_line)
+score := score + (macd_cross_up ? 2 : macd_cross_down ? -2 : 0)
+
+// EMA trend alignment
+ema_bull = close > ema_s and ema_s > ema_m
+ema_bear = close < ema_s and ema_s < ema_m
+score := score + (ema_bull ? 2 : ema_bear ? -2 : 0)
+score := score + (close > ema_l ? 1 : -1)
+
+// Volume confirmation - amplify dominant side
+score := score + (vol_surge ? (score > 0 ? 1 : score < 0 ? -1 : 0) : 0)
+
+// Normalize to 0-100 (50 = neutral)
+score_normalized = math.round(50 + score * 5)
+score_normalized := math.max(0, math.min(100, score_normalized))
+
+// ============== PLOTS ==============
+plot(show_emas ? ema_s : na, "EMA20",  color=color.new(color.aqua,  0), linewidth=1)
+plot(show_emas ? ema_m : na, "EMA50",  color=color.new(color.orange,0), linewidth=1)
+plot(show_emas ? ema_l : na, "EMA200", color=color.new(color.fuchsia,0),linewidth=2)
+
+// Background tint by score
+bg_color = score >= strong_thr        ? color.new(color.green, 80) :
+           score >= 3                 ? color.new(color.green, 90) :
+           score <= -strong_thr       ? color.new(color.red,   80) :
+           score <= -3                ? color.new(color.red,   90) :
+           na
+bgcolor(show_bg ? bg_color : na, title="Signal Background")
+
+// Strong signal arrows
+plotshape(show_arrows and score >= strong_thr and score[1] < strong_thr, title="Strong Buy",
+  style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="BUY")
+plotshape(show_arrows and score <= -strong_thr and score[1] > -strong_thr, title="Strong Sell",
+  style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small, text="SELL")
+
+// Live label on last bar
+var label score_label = na
+if show_label and barstate.islast
+    label.delete(score_label)
+    lbl_color = score >= strong_thr ? color.green : score <= -strong_thr ? color.red : color.gray
+    lbl_text  = "Score: " + str.tostring(score_normalized) + "/100" +
+                "\nRaw: " + str.tostring(score) +
+                "\nRSI: " + str.tostring(rsi_val, "#.0") +
+                "\nMACD H: " + str.tostring(hist, "#.###") +
+                "\nVol: " + str.tostring(vol_ratio, "#.0") + "x"
+    score_label := label.new(bar_index, high, lbl_text,
+                              style=label.style_label_left,
+                              color=lbl_color,
+                              textcolor=color.white,
+                              size=size.small)
+
+// ============== ALERTS ==============
+alertcondition(score >= strong_thr and score[1] < strong_thr, "Strong Buy Signal",
+  "SignalDeck Strong BUY on {{ticker}} — score {{score}}")
+alertcondition(score <= -strong_thr and score[1] > -strong_thr, "Strong Sell Signal",
+  "SignalDeck Strong SELL on {{ticker}} — score {{score}}")
+alertcondition(macd_cross_up,   "MACD Bullish Cross", "MACD bullish cross on {{ticker}}")
+alertcondition(macd_cross_down, "MACD Bearish Cross", "MACD bearish cross on {{ticker}}")
